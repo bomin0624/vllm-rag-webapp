@@ -5,7 +5,13 @@
 	import type { ChatEntry, ChatSession } from '#lib/types/chat.js';
 	import { onMount, tick } from 'svelte';
 
-	type Submission = Pick<ChatEntry, 'id' | 'query'> & { chatId: string | null; error?: string };
+	type Submission = Pick<ChatEntry, 'id' | 'query'> & {
+		chatId: string | null;
+		error?: string;
+		announceError?: boolean;
+		restoreQuery?: boolean;
+		alignTop?: boolean;
+	};
 
 	let history: ReturnType<typeof createChatHistory>;
 
@@ -21,7 +27,20 @@
 	let chatPendingDeletion = $state<string | null>(null);
 	let deleteDialog: HTMLDialogElement;
 	let activeChat = $derived(chats.find((chat) => chat.id === activeChatId) ?? null);
+	let submissionChat = $derived(chats.find((chat) => chat.id === submission?.chatId) ?? null);
 	let activeSubmission = $derived(submission?.chatId === activeChatId ? submission : null);
+	let backgroundSubmission = $derived(
+		submission &&
+			submission.chatId !== activeChatId &&
+			(isLoading || (submission.error && submissionChat))
+			? submission
+			: null
+	);
+	let backgroundChatLabel = $derived(
+		submissionChat && submissionChat.title !== activeChat?.title
+			? `"${submissionChat.title}"`
+			: 'another chat'
+	);
 	let activeEntries = $derived.by(() => {
 		const entries = activeChat?.entries ?? [];
 		const prompt = activeSubmission;
@@ -40,7 +59,9 @@
 				chats = updatedChats;
 				storageError = error;
 				if (!chats.some((chat) => chat.id === activeChatId)) {
+					onSwitchChat();
 					activeChatId = chats[0]?.id ?? null;
+					restoreFailedQuery(activeChatId);
 					void scrollToLatest();
 				}
 				if (chatPendingDeletion && !chats.some((chat) => chat.id === chatPendingDeletion)) {
@@ -63,17 +84,34 @@
 		};
 	}
 
+	function onSwitchChat() {
+		if (!submission?.chatId) return;
+
+		submission.alignTop = false;
+		submission.announceError = false;
+	}
+
 	async function startNewChat() {
 		const newChat = createChatSession();
 		await history.update((savedChats) => [newChat, ...savedChats]);
+		onSwitchChat();
 		activeChatId = newChat.id;
 		query = '';
 		closeHistory();
 		return newChat.id;
 	}
 
+	function restoreFailedQuery(chatId: string | null) {
+		if (!chatId || submission?.chatId !== chatId || !submission.restoreQuery) return;
+
+		if (!query) query = submission.query;
+		submission.restoreQuery = false;
+	}
+
 	function selectChat(chatId: string) {
+		onSwitchChat();
 		activeChatId = chatId;
+		restoreFailedQuery(chatId);
 		closeHistory();
 		void scrollToLatest();
 	}
@@ -130,7 +168,8 @@
 
 	function previewExcerpt(excerpt: string) {
 		const text = excerpt.replace(/\s+/g, ' ');
-		return text.length <= 160 ? text : `${text.slice(0, 160).trimEnd()}…`;
+		const chars = Array.from(text);
+		return chars.length <= 160 ? text : `${chars.slice(0, 160).join('').trimEnd()}…`;
 	}
 
 	async function submitQuery() {
@@ -140,7 +179,7 @@
 
 		const entryId = createId();
 		let chatId = activeChatId;
-		submission = { id: entryId, chatId, query: question };
+		submission = { id: entryId, chatId, query: question, alignTop: true };
 		isLoading = true;
 		query = '';
 
@@ -172,7 +211,9 @@
 				caughtError instanceof Error
 					? caughtError.message
 					: 'An unexpected error occurred. Please try again.';
-			if (activeChatId === chatId && !query) query = question;
+			submission.announceError = true;
+			submission.restoreQuery = true;
+			restoreFailedQuery(activeChatId);
 		} finally {
 			isLoading = false;
 		}
@@ -304,13 +345,14 @@
 				bind:this={conversation}
 				class="@container-size min-h-0 flex-1 scroll-pt-(--chat-padding) overflow-y-auto [--chat-padding:--spacing(5)] sm:[--chat-padding:--spacing(8)]"
 			>
-				<div class="mx-auto max-w-6xl space-y-5 p-(--chat-padding)">
+				<div class="mx-auto max-w-6xl p-(--chat-padding)">
 					{#if activeEntries.length}
 						<section class="space-y-4" aria-label="Chat messages">
 							{#each activeEntries as entry, index (entry.id)}
 								<article
 									id={`chat-entry-${entry.id}`}
-									class:latest-submission={entry.id === activeSubmission?.id &&
+									class:latest-submission={Boolean(activeSubmission?.alignTop) &&
+										entry.id === activeSubmission?.id &&
 										index === activeEntries.length - 1}
 								>
 									<div
@@ -374,7 +416,10 @@
 												</div>
 											</div>
 										{:else if activeSubmission?.error}
-											<p class="bg-red-950/20 px-5 py-4 text-sm text-red-200" role="alert">
+											<p
+												class="bg-red-950/20 px-5 py-4 text-sm text-red-200"
+												role={activeSubmission.announceError ? 'alert' : undefined}
+											>
 												<span class="font-bold text-red-400">ERROR:</span>
 												{activeSubmission.error}
 											</p>
@@ -388,21 +433,61 @@
 							{/each}
 						</section>
 					{/if}
+				</div>
+			</div>
 
+			<div class="shrink-0 border-t border-white/10">
+				<section id="query" class="mx-auto max-w-6xl px-5 py-3 sm:px-8 sm:py-4">
 					{#if storageError}
 						<div
-							class="border border-red-400/50 bg-red-950/20 p-4 text-sm text-red-200"
+							class="mb-3 rounded-2xl border border-red-400/50 bg-red-950/20 px-4 py-2.5 text-xs wrap-anywhere text-red-200 [corner-shape:squircle]"
 							role="alert"
 						>
 							<span class="font-bold text-red-400">STORAGE ERROR:</span>
 							{storageError}
 						</div>
 					{/if}
-				</div>
-			</div>
-
-			<div class="shrink-0 border-t border-white/10">
-				<section id="query" class="mx-auto max-w-6xl px-5 py-3 sm:px-8 sm:py-4">
+					{#if backgroundSubmission}
+						{#if backgroundSubmission.error}
+							<div
+								class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-400/50 bg-red-950/20 px-4 py-2.5 text-xs wrap-anywhere text-red-200 [corner-shape:squircle]"
+								role={backgroundSubmission.announceError ? 'alert' : undefined}
+							>
+								<p class="min-w-0 flex-1">
+									<span class="font-bold text-red-400">ERROR in {backgroundChatLabel}:</span>
+									{backgroundSubmission.error}
+								</p>
+								{#if submissionChat}
+									<button
+										type="button"
+										onclick={() => selectChat(submissionChat.id)}
+										class="shrink-0 rounded-lg border border-red-400/50 bg-red-400/10 px-2.5 py-1 text-[11px] font-bold tracking-wider text-red-200 transition [corner-shape:squircle] hover:bg-red-400/20"
+									>
+										OPEN CHAT
+									</button>
+								{/if}
+							</div>
+						{:else}
+							<div
+								class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-400/30 bg-cyan-950/20 px-4 py-2.5 text-xs wrap-anywhere text-cyan-200 [corner-shape:squircle]"
+								role="status"
+							>
+								<p class="min-w-0 flex-1">
+									<span class="font-bold text-cyan-300">&gt;&gt;</span>
+									Running query in {backgroundChatLabel}...
+								</p>
+								{#if submissionChat}
+									<button
+										type="button"
+										onclick={() => selectChat(submissionChat.id)}
+										class="shrink-0 rounded-lg border border-cyan-400/40 bg-cyan-300/10 px-2.5 py-1 text-[11px] font-bold tracking-wider text-cyan-200 transition [corner-shape:squircle] hover:bg-cyan-300/20"
+									>
+										OPEN CHAT
+									</button>
+								{/if}
+							</div>
+						{/if}
+					{/if}
 					<form
 						class="rounded-3xl border border-white/15 bg-[#080b0b] [corner-shape:squircle]"
 						onsubmit={(event) => {
